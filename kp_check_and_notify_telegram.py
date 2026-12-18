@@ -3,6 +3,7 @@
 # Dodat je filter koji za pretrage sa name_filter 'SIZES' i 'SIZES1'
 # izbacuje oglase iz notifikacija ukoliko naslov/desc sadrže neželjene reči:
 # akcija, fox, vox, vivax, 27", 27 inca, 27 inča, 32", 32 inca, 32 inča
+# Dodat je filter 'LOGITECH' koji proverava isključivo naslov oglasa (G27, G29, G920, G923).
 
 import os, re, json, subprocess, time
 from urllib.parse import urljoin, urlparse
@@ -12,15 +13,18 @@ from bs4 import BeautifulSoup
 # ============== CONFIG ==============
 
 SEARCHES = [
-    {"url": "https://www.kupujemprodajem.com/audio/risiveri-surround/pretraga?categoryId=1&groupId=651&priceFrom=50&priceTo=160&currency=eur&condition=used&hasPrice=yes&order=posted%20desc&ignoreUserId=no", "name_filter": None},
-    {"url": "https://www.kupujemprodajem.com/audio/risiveri-stereo/pretraga?categoryId=1&groupId=469&priceFrom=50&priceTo=160&currency=eur&condition=used&hasPrice=yes&order=posted%20desc&ignoreUserId=no", "name_filter": None},
-    {"url": "https://www.kupujemprodajem.com/audio/pojacala/pretraga?categoryId=1&groupId=117&priceFrom=50&priceTo=200&currency=eur&condition=used&hasPrice=yes&order=posted%20desc&ignoreUserId=no", "name_filter": None},
+    {
+        "url": "https://www.kupujemprodajem.com/kompjuteri-desktop/gejmerska-oprema/pretraga?categoryId=10&groupId=1295&priceFrom=80&priceTo=230&currency=eur&condition=used&keywordsScope=description&hasPrice=yes&order=posted%20desc&ignoreUserId=no&page=1",
+        "name_filter": "LOGITECH",
+    },
+    # {"url": "https://www.kupujemprodajem.com/audio/pojacala/pretraga?categoryId=1&groupId=117&priceFrom=50&priceTo=200&currency=eur&condition=used&hasPrice=yes&order=posted%20desc&ignoreUserId=no", "name_filter": None},
 ]
 
 # name-filter keyword lists
 SIZES = ["40", "42", "43", "46", "47", "48", "49", "50", "55", "58", "60", "65", "4k", "ultra hd", "uhd", "3840"]
 SIZES1 = ["48", "49", "50", "55", "58", "60", "65", "4k", "ultra hd", "uhd", "3840"]
 A9PLUS = ["a9+", "a9 +", "a9plus", "a9 plus"]
+LOGITECH = ["g27", "g29", "g920", "g923"]
 
 # Exclude keywords for the SIZES/SIZES1 searches (ads containing any of these in title/desc will NOT be notified)
 EXCLUDE_SIZES = ["akcija", "fox", "vox", "vivax", "tesla", '27"', '27 inca', '27inca', '27 inča', '27inča', '32"', '32 inca', '32inca', '32 inča', '32inča']
@@ -131,23 +135,29 @@ def parse_ads_from_html(html):
             if status_container:
                 svg = status_container.select_one("svg")
                 if svg:
-                    # Kombinovana provera: atributi + same putanje (neprobojno za CSS promene)
-                    fill = (svg.get("fill") or "").strip().lower()
-                    stroke = (svg.get("stroke") or "").strip().lower()
-                    
-                    if fill == "none" or (stroke and stroke != "none"):
+                    data_icon = (svg.get("data-icon") or "").strip()
+
+                    if data_icon == "KpAdRenewIconMedium":
+                        nonrenewed = False
+                    elif data_icon == "TimeIconMedium":
                         nonrenewed = True
-                    
-                    # Provera po obliku SVG ikone
-                    for p in svg.find_all("path"):
-                        d = p.get("d", "")
-                        # Prepoznaje "sat" ikonu (nov oglas)
-                        if "M7.5 7.5" in d or "M8 15.5" in d:
+                    else:
+                        # Fallback: atributi + same putanje (otporno na CSS/naziv izmene)
+                        fill = (svg.get("fill") or "").strip().lower()
+                        stroke = (svg.get("stroke") or "").strip().lower()
+
+                        if fill == "none" or (stroke and stroke != "none"):
                             nonrenewed = True
-                        # Prepoznaje "strelice" ikonu (obnovljen oglas)
-                        if "M12.5907" in d or "M3.40937" in d:
-                            nonrenewed = False
-                            break
+
+                        for p in svg.find_all("path"):
+                            d = p.get("d", "")
+                            # Prepoznaje "sat" ikonu (nov oglas)
+                            if "M7.5 7.5" in d or "M8 15.5" in d:
+                                nonrenewed = True
+                            # Prepoznaje "strelice" ikonu (obnovljen oglas)
+                            if "M12.5907" in d or "M3.40937" in d:
+                                nonrenewed = False
+                                break
 
             date_ok = False
             if date_text:
@@ -197,9 +207,13 @@ def extract_static_part(link):
 def name_match(ad, mode):
     """
     Proverava da li oglas prolazi name_filter.
+    Za LOGITECH proverava ISKLJUČIVO naslov oglasa (title).
     Za SIZES i SIZES1: prvo isključimo oglase koji sadrže EXCLUDE_SIZES.
-    Nakon toga vraćamo True samo ako sadrže neku od odobrenih veličina/ključeva.
     """
+    if mode == "LOGITECH":
+        title = ad.get("title", "").lower()
+        return any(k in title for k in LOGITECH)
+
     text = (ad.get("title", "") + " " + ad.get("desc", "")).lower()
 
     if mode in ("SIZES", "SIZES1"):
